@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "name": "Flight Overview",
+  "description": "Attitude HUD, battery & flight KPIs, live altitude/speed plot, and STATUSTEXT console.",
+  "always_on_top": true,
+  "opacity": 1.0,
+  "widgets": [
+    {
+      "id": "w_hud",
+      "type": "attitude",
+      "title": "Attitude HUD",
+      "dock_area": "left",
+      "roll_channel": {
+        "field": "ATTITUDE.roll",
+        "label": "Roll",
+        "unit": "deg",
+        "rad_to_deg": true
+      },
+      "pitch_channel": {
+        "field": "ATTITUDE.pitch",
+        "label": "Pitch",
+        "unit": "deg",
+        "rad_to_deg": true
+      },
+      "yaw_channel": {
+        "field": "ATTITUDE.yaw",
+        "label": "Yaw",
+        "unit": "deg",
+        "rad_to_deg": true
+      }
+    },
+    {
+      "id": "w_bat_v",
+      "type": "value_card",
+      "title": "Battery Voltage",
+      "dock_area": "top",
+      "channel": {
+        "field": "SYS_STATUS.voltage_battery",
+        "label": "Battery Voltage",
+        "unit": "V",
+        "scale": 0.001,
+        "color": "#22C55E"
+      },
+      "decimals": 2,
+      "show_sparkline": true,
+      "warn_low": 21.6,
+      "crit_low": 20.4
+    },
+    {
+      "id": "w_alt",
+      "type": "value_card",
+      "title": "Relative Altitude",
+      "dock_area": "top",
+      "split_with": "w_bat_v",
+      "split_orientation": "horizontal",
+      "channel": {
+        "field": "GLOBAL_POSITION_INT.relative_alt",
+        "label": "Rel Alt",
+        "unit": "m",
+        "scale": 0.001,
+        "color": "#38BDF8"
+      },
+      "decimals": 1,
+      "show_sparkline": true
+    },
+    {
+      "id": "w_gspd",
+      "type": "value_card",
+      "title": "Ground Speed",
+      "dock_area": "top",
+      "split_with": "w_alt",
+      "split_orientation": "horizontal",
+      "channel": {
+        "field": "VFR_HUD.groundspeed",
+        "label": "Groundspeed",
+        "unit": "m/s",
+        "color": "#F97316"
+      },
+      "decimals": 1,
+      "show_sparkline": true
+    },
+    {
+      "id": "w_plot_flight",
+      "type": "time_plot",
+      "title": "Altitude & Climb Rate",
+      "dock_area": "right",
+      "window_seconds": 45.0,
+      "auto_y": true,
+      "channels": [
+        {
+          "field": "GLOBAL_POSITION_INT.relative_alt",
+          "label": "Rel Alt",
+          "unit": "m",
+          "scale": 0.001,
+          "color": "#38BDF8",
+          "line_width": 2.0
+        },
+        {
+          "field": "VFR_HUD.climb",
+          "label": "Climb Rate",
+          "unit": "m/s",
+          "color": "#F97316",
+          "line_width": 1.8
+        },
+        {
+          "field": "VFR_HUD.groundspeed",
+          "label": "Groundspeed",
+          "unit": "m/s",
+          "color": "#22C55E",
+          "line_width": 1.8
+        }
+      ]
+    },
+    {
+      "id": "w_status",
+      "type": "status_log",
+      "title": "Flight Status & STATUSTEXT",
+      "dock_area": "bottom",
+      "split_with": "w_hud",
+      "split_orientation": "vertical"
+    },
+    {
+      "id": "w_thr",
+      "type": "gauge",
+      "title": "Throttle",
+      "dock_area": "bottom",
+      "split_with": "w_plot_flight",
+      "split_orientation": "vertical",
+      "channel": {
+        "field": "VFR_HUD.throttle",
+        "label": "Throttle",
+        "unit": "%",
+        "color": "#38BDF8"
+      },
+      "min_val": 0.0,
+      "max_val": 100.0,
+      "decimals": 0,
+      "warn_high": 80.0,
+      "crit_high": 92.0
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "name": "Power & GPS Diagnostics",
+  "description": "Battery voltage, current, computed power (W), cell voltages, GPS fix & EKF variances.",
+  "always_on_top": true,
+  "opacity": 1.0,
+  "widgets": [
+    {
+      "id": "w_pwr_v",
+      "type": "value_card",
+      "title": "Pack Voltage",
+      "dock_area": "top",
+      "channel": {
+        "field": "SYS_STATUS.voltage_battery",
+        "label": "Pack Voltage",
+        "unit": "V",
+        "scale": 0.001,
+        "color": "#22C55E"
+      },
+      "decimals": 2,
+      "warn_low": 21.6,
+      "crit_low": 20.4
+    },
+    {
+      "id": "w_pwr_a",
+      "type": "value_card",
+      "title": "Current Draw",
+      "dock_area": "top",
+      "split_with": "w_pwr_v",
+      "split_orientation": "horizontal",
+      "channel": {
+        "field": "SYS_STATUS.current_battery",
+        "label": "Current",
+        "unit": "A",
+        "scale": 0.01,
+        "color": "#F97316"
+      },
+      "decimals": 1,
+      "warn_high": 45.0,
+      "crit_high": 65.0
+    },
+    {
+      "id": "w_pwr_w",
+      "type": "value_card",
+      "title": "Computed Power",
+      "dock_area": "top",
+      "split_with": "w_pwr_a",
+      "split_orientation": "horizontal",
+      "channel": {
+        "field": "SYS_STATUS.voltage_battery",
+        "label": "Power",
+        "unit": "W",
+        "formula": "(SYS_STATUS.voltage_battery / 1000.0) * (SYS_STATUS.current_battery / 100.0)",
+        "color": "#A855F7"
+      },
+      "decimals": 0
+    },
+    {
+      "id": "w_bat_rem",
+      "type": "gauge",
+      "title": "Battery Remaining",
+      "dock_area": "left",
+      "channel": {
+        "field": "SYS_STATUS.battery_remaining",
+        "label": "SoC",
+        "unit": "%",
+        "color": "#22C55E"
+      },
+      "min_val": 0.0,
+      "max_val": 100.0,
+      "decimals": 0,
+      "warn_low": 30.0,
+      "crit_low": 15.0
+    },
+    {
+      "id": "w_gps_table",
+      "type": "table",
+      "title": "GPS & EKF Health",
+      "dock_area": "left",
+      "split_with": "w_bat_rem",
+      "split_orientation": "vertical",
+      "decimals": 2,
+      "channels": [
+        {
+          "field": "GPS_RAW_INT.fix_type",
+          "label": "GPS Fix",
+          "unit": ""
+        },
+        {
+          "field": "GPS_RAW_INT.satellites_visible",
+          "label": "Satellites",
+          "unit": ""
+        },
+        {
+          "field": "GPS_RAW_INT.eph",
+          "label": "HDOP",
+          "unit": "",
+          "scale": 0.01
+        },
+        {
+          "field": "EKF_STATUS_REPORT.velocity_variance",
+          "label": "EKF Vel Var",
+          "unit": ""
+        },
+        {
+          "field": "EKF_STATUS_REPORT.pos_horiz_variance",
+          "label": "EKF PosH Var",
+          "unit": ""
+        },
+        {
+          "field": "EKF_STATUS_REPORT.compass_variance",
+          "label": "EKF Compass Var",
+          "unit": ""
+        },
+        {
+          "field": "RC_CHANNELS.rssi",
+          "label": "RC RSSI",
+          "unit": ""
+        }
+      ]
+    },
+    {
+      "id": "w_pwr_plot",
+      "type": "time_plot",
+      "title": "Voltage & Current History",
+      "dock_area": "right",
+      "window_seconds": 60.0,
+      "auto_y": true,
+      "channels": [
+        {
+          "field": "SYS_STATUS.voltage_battery",
+          "label": "Voltage",
+          "unit": "V",
+          "scale": 0.001,
+          "color": "#22C55E"
+        },
+        {
+          "field": "SYS_STATUS.current_battery",
+          "label": "Current",
+          "unit": "A",
+          "scale": 0.01,
+          "color": "#F97316"
+        }
+      ]
+    }
+  ]
+}

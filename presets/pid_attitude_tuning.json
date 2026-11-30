@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "name": "PID & Attitude Tuning",
+  "description": "Roll/Pitch/Yaw angles, angular rates, vibration levels, and local XY flight track.",
+  "always_on_top": true,
+  "opacity": 1.0,
+  "widgets": [
+    {
+      "id": "w_att_angles",
+      "type": "time_plot",
+      "title": "Attitude Angles (Roll / Pitch)",
+      "dock_area": "top",
+      "window_seconds": 30.0,
+      "auto_y": true,
+      "y_label": "deg",
+      "channels": [
+        {
+          "field": "ATTITUDE.roll",
+          "label": "Roll",
+          "unit": "deg",
+          "rad_to_deg": true,
+          "color": "#38BDF8",
+          "line_width": 2.0
+        },
+        {
+          "field": "ATTITUDE.pitch",
+          "label": "Pitch",
+          "unit": "deg",
+          "rad_to_deg": true,
+          "color": "#F97316",
+          "line_width": 2.0
+        }
+      ]
+    },
+    {
+      "id": "w_att_rates",
+      "type": "time_plot",
+      "title": "Angular Rates (Roll / Pitch / Yaw)",
+      "dock_area": "bottom",
+      "split_with": "w_att_angles",
+      "split_orientation": "vertical",
+      "window_seconds": 30.0,
+      "auto_y": true,
+      "y_label": "deg/s",
+      "channels": [
+        {
+          "field": "ATTITUDE.rollspeed",
+          "label": "Roll Rate",
+          "unit": "deg/s",
+          "rad_to_deg": true,
+          "color": "#38BDF8"
+        },
+        {
+          "field": "ATTITUDE.pitchspeed",
+          "label": "Pitch Rate",
+          "unit": "deg/s",
+          "rad_to_deg": true,
+          "color": "#F97316"
+        },
+        {
+          "field": "ATTITUDE.yawspeed",
+          "label": "Yaw Rate",
+          "unit": "deg/s",
+          "rad_to_deg": true,
+          "color": "#22C55E"
+        }
+      ]
+    },
+    {
+      "id": "w_vibe",
+      "type": "time_plot",
+      "title": "Vibration (X / Y / Z)",
+      "dock_area": "right",
+      "window_seconds": 30.0,
+      "auto_y": true,
+      "y_label": "m/s\u00b2",
+      "channels": [
+        {
+          "field": "VIBRATION.vibration_x",
+          "label": "Vibe X",
+          "unit": "m/s\u00b2",
+          "color": "#38BDF8"
+        },
+        {
+          "field": "VIBRATION.vibration_y",
+          "label": "Vibe Y",
+          "unit": "m/s\u00b2",
+          "color": "#F97316"
+        },
+        {
+          "field": "VIBRATION.vibration_z",
+          "label": "Vibe Z",
+          "unit": "m/s\u00b2",
+          "color": "#EF4444"
+        }
+      ]
+    },
+    {
+      "id": "w_xy_track",
+      "type": "xy_plot",
+      "title": "Local NED Flight Track",
+      "dock_area": "right",
+      "split_with": "w_vibe",
+      "split_orientation": "vertical",
+      "window_seconds": 60.0,
+      "equal_aspect": true,
+      "x_channel": {
+        "field": "LOCAL_POSITION_NED.y",
+        "label": "East",
+        "unit": "m",
+        "color": "#38BDF8"
+      },
+      "y_channel": {
+        "field": "LOCAL_POSITION_NED.x",
+        "label": "North",
+        "unit": "m",
+        "color": "#38BDF8"
+      }
+    }
+  ]
+}
