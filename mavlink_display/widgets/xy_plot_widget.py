@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from mavlink_display.mavlink.store import ChannelSpec, TelemetryStore
 from mavlink_display.widgets.base import BaseTelemetryWidget
@@ -32,6 +32,8 @@ class XYPlotWidget(BaseTelemetryWidget):
 
         bar = QHBoxLayout()
         self.info_lbl = QLabel("")
+        self.info_lbl.setMinimumWidth(0)
+        self.info_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.info_lbl.setStyleSheet("color: #94A3B8; font-size: 8.5pt;")
         bar.addWidget(self.info_lbl, 1)
 

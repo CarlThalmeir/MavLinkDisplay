@@ -8,7 +8,7 @@ from typing import Any
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from mavlink_display.mavlink.store import ChannelSpec, TelemetryStore
 from mavlink_display.widgets.base import BaseTelemetryWidget, decode_field_mime
@@ -50,6 +50,8 @@ class ValueCardWidget(BaseTelemetryWidget):
         # Header row: Field subtitle + rate badge
         top_row = QHBoxLayout()
         self.field_label = QLabel("Drop a MAVLink field or click ⚙")
+        self.field_label.setMinimumWidth(0)
+        self.field_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.field_label.setStyleSheet("color: #94A3B8; font-size: 8.5pt; font-weight: 500;")
         top_row.addWidget(self.field_label, 1)
 
@@ -91,6 +93,8 @@ class ValueCardWidget(BaseTelemetryWidget):
 
         # Min / Max footer
         self.stats_label = QLabel("Min: ---   Max: ---")
+        self.stats_label.setMinimumWidth(0)
+        self.stats_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.stats_label.setStyleSheet("color: #64748B; font-size: 8pt; font-family: 'Consolas', monospace;")
         layout.addWidget(self.stats_label)
 

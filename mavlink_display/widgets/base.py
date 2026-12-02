@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any
+from typing import Any, Callable
 
-from PySide6.QtCore import QMimeData, Qt, Signal
+from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QDockWidget,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
     QToolButton,
     QWidget,
 )
 
 from mavlink_display.mavlink.store import TelemetryStore
+from mavlink_display.ui.window_geometry import ScreenBoundsGuard, clamp_widget_to_screen, is_left_mouse_down
 
 MIME_MAVLINK_FIELD = "application/x-mavlink-field"
 
@@ -111,6 +115,8 @@ class _DockTitleBar(QWidget):
 
         self.title_label = QLabel(title)
         self.title_label.setObjectName("dockTitleLabel")
+        self.title_label.setMinimumWidth(0)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.title_label, 1)
 
         self.cfg_btn = QToolButton()
@@ -137,18 +143,32 @@ class _DockTitleBar(QWidget):
     def set_title(self, title: str) -> None:
         self.title_label.setText(title)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.float_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
 
 class TelemetryDockWidget(QDockWidget):
-    """Dockable panel wrapping a BaseTelemetryWidget."""
+    """Dockable panel wrapping a BaseTelemetryWidget with screen-bounds protection."""
 
     configure_requested = Signal(object)  # emits TelemetryDockWidget
     remove_requested = Signal(object)  # emits TelemetryDockWidget
 
-    def __init__(self, telemetry_widget: BaseTelemetryWidget, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        telemetry_widget: BaseTelemetryWidget,
+        parent: QWidget | None = None,
+        suppress_bounds_check: Callable[[], bool] | None = None,
+    ) -> None:
         super().__init__(telemetry_widget.title, parent)
         self.telemetry_widget = telemetry_widget
+        self._suppress_bounds_check = suppress_bounds_check
         self.setObjectName(telemetry_widget.widget_id)
         self.setWidget(telemetry_widget)
+        self.setMinimumSize(140, 90)
         self.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         self.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable
@@ -164,12 +184,49 @@ class TelemetryDockWidget(QDockWidget):
         self._title_bar.close_clicked.connect(lambda: self.remove_requested.emit(self))
         telemetry_widget.title_changed.connect(self._on_title_changed)
 
+        self._bounds_guard = ScreenBoundsGuard(
+            self,
+            live_drag_clamp=True,
+            preferred_point_provider=self._preferred_screen_point,
+            suppress_check=suppress_bounds_check,
+        )
+        self.topLevelChanged.connect(self._on_top_level_changed)
+
+    def _preferred_screen_point(self) -> QPoint | None:
+        parent = self.parentWidget()
+        if parent is not None:
+            top = parent.window()
+            if top is not None and top.isVisible():
+                return top.frameGeometry().center()
+        return None
+
     def _on_title_changed(self, new_title: str) -> None:
         self.setWindowTitle(new_title)
         self._title_bar.set_title(new_title)
 
     def _toggle_floating(self) -> None:
         self.setFloating(not self.isFloating())
+
+    def _on_top_level_changed(self, floating: bool) -> None:
+        if floating and not (self._suppress_bounds_check and self._suppress_bounds_check()):
+            QTimer.singleShot(0, self._ensure_on_screen_after_float)
+
+    def _ensure_on_screen_after_float(self) -> None:
+        if not self.isFloating() or not self.isVisible():
+            return
+        if self._suppress_bounds_check and self._suppress_bounds_check():
+            return
+        if is_left_mouse_down() or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        if self.width() < 180 or self.height() < 120:
+            self.resize(max(self.width(), 280), max(self.height(), 200))
+        self.ensure_on_screen()
+
+    def ensure_on_screen(self) -> bool:
+        """Clamp this dock inside visible screen bounds if it is currently floating."""
+        if not self.isFloating():
+            return False
+        return clamp_widget_to_screen(self, preferred_point=self._preferred_screen_point())
 
     def set_compact_header(self, compact: bool) -> None:
         self._title_bar.setFixedHeight(20 if compact else 26)

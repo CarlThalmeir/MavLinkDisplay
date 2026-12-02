@@ -410,7 +410,7 @@ class PresetManager:
         ensure_directories()
         self.presets_dir.mkdir(parents=True, exist_ok=True)
         payload = dict(data)
-        payload["version"] = 1
+        payload["version"] = int(data.get("version", 2))
         payload["name"] = name
         path = self._path_for_name(name)
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

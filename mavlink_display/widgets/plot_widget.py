@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -51,6 +52,8 @@ class TimeSeriesPlotWidget(BaseTelemetryWidget):
         bar.setSpacing(6)
 
         self.hint_label = QLabel("Drop MAVLink fields here")
+        self.hint_label.setMinimumWidth(0)
+        self.hint_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.hint_label.setStyleSheet("color: #64748B; font-size: 8.5pt;")
         bar.addWidget(self.hint_label, 1)
 

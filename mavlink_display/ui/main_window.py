@@ -7,9 +7,19 @@ import ctypes
 import sys
 from typing import Any
 
-from PySide6.QtCore import QByteArray, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QGuiApplication,
+    QKeySequence,
+    QScreen,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDockWidget,
@@ -46,6 +56,14 @@ from mavlink_display.ui.dialogs import (
     WidgetConfigDialog,
 )
 from mavlink_display.ui.inspector import MavlinkInspectorWidget
+from mavlink_display.ui.window_geometry import (
+    ScreenBoundsGuard,
+    apply_window_rect,
+    capture_window_rect,
+    clamp_widget_to_screen,
+    fit_initial_window_geometry,
+    is_left_mouse_down,
+)
 from mavlink_display.widgets import (
     WIDGET_REGISTRY,
     BaseTelemetryWidget,
@@ -64,6 +82,12 @@ _AREA_MAP = {
     "top": Qt.DockWidgetArea.TopDockWidgetArea,
     "bottom": Qt.DockWidgetArea.BottomDockWidgetArea,
 }
+
+_AREA_TO_NAME = {area: name for name, area in _AREA_MAP.items()}
+
+
+def _area_to_name(area: Qt.DockWidgetArea, default: str = "right") -> str:
+    return _AREA_TO_NAME.get(area, default)
 
 
 class _EmptyDropOverlay(QWidget):
@@ -122,6 +146,11 @@ class DashboardWorkspace(QMainWindow):
         self._empty_overlay.field_dropped.connect(self.field_dropped_on_canvas.emit)
         self.setCentralWidget(self._empty_overlay)
 
+    def minimumSizeHint(self) -> QSize:
+        # Cap propagated minimum size so multiple side-by-side docks never force MainWindow
+        # wider or taller than the user's monitor.
+        return QSize(260, 180)
+
     def set_empty_state(self, is_empty: bool) -> None:
         if is_empty:
             if self.centralWidget() is None:
@@ -133,6 +162,8 @@ class DashboardWorkspace(QMainWindow):
             # Removing central widget lets dock widgets occupy 100% of the dashboard cleanly!
             cw = self.takeCentralWidget()
             if cw is not None:
+                cw.hide()
+                cw.setParent(None)
                 cw.deleteLater()
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
@@ -174,9 +205,18 @@ class MainWindow(QMainWindow):
         self._compact_mode: bool = False
         self._is_connected: bool = False
         self._known_vehicles: set[tuple[int, int]] = set()
+        self._restoring_layout: bool = False
+        self._pending_layout_restore: tuple[dict[str, Any], list[tuple[dict[str, Any], str]]] | None = None
+        self._pending_maximize: bool = False
+        self._connected_screens: set[int] = set()
 
         self.setWindowTitle(f"{__app_name__} v{__version__}")
-        self.resize(1280, 780)
+        if isinstance(self.settings.window_rect, dict):
+            self._pending_maximize = bool(self.settings.window_rect.get("maximized", False))
+            if not apply_window_rect(self, self.settings.window_rect, allow_maximize=False):
+                fit_initial_window_geometry(self, 1280, 780)
+        else:
+            fit_initial_window_geometry(self, 1280, 780)
 
         # Build UI
         self._build_central_dashboard()
@@ -184,6 +224,21 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._build_toolbar()
         self._build_statusbar()
+
+        # Guard main window & floating inspector against disappearing behind screen edges
+        self._window_bounds_guard = ScreenBoundsGuard(
+            self,
+            live_drag_clamp=False,
+            suppress_check=lambda: self._restoring_layout,
+        )
+        self._inspector_bounds_guard = ScreenBoundsGuard(
+            self.inspector_dock,
+            live_drag_clamp=True,
+            preferred_point_provider=self._window_center_point,
+            suppress_check=lambda: self._restoring_layout,
+        )
+        self.inspector_dock.topLevelChanged.connect(self._on_inspector_top_level_changed)
+        self._connect_screen_signals()
 
         # Apply Always-on-Top and Opacity immediately
         self.set_always_on_top(self.settings.always_on_top, initial=True)
@@ -234,7 +289,7 @@ class MainWindow(QMainWindow):
         self.inspector_dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
         )
-        self.inspector_dock.setMinimumWidth(290)
+        self.inspector_dock.setMinimumWidth(240)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.inspector_dock)
         self.inspector_dock.setVisible(self.settings.inspector_visible)
 
@@ -309,6 +364,15 @@ class MainWindow(QMainWindow):
         self.act_compact.setShortcut("F11")
         self.act_compact.triggered.connect(self.set_compact_mode)
         m_view.addAction(self.act_compact)
+
+        m_view.addSeparator()
+        act_fit_screen = QAction("Bring All Windows On-Screen", self)
+        act_fit_screen.triggered.connect(self.ensure_all_windows_on_screen)
+        m_view.addAction(act_fit_screen)
+
+        act_dock_all = QAction("Dock All Floating Panels", self)
+        act_dock_all.triggered.connect(self.dock_all_floating_panels)
+        m_view.addAction(act_dock_all)
 
         # Help
         m_help = mb.addMenu("&Help")
@@ -485,18 +549,23 @@ class MainWindow(QMainWindow):
         # On Windows, use SetWindowPos so toggling topmost never flickers or destroys window state
         if sys.platform == "win32" and self.isVisible():
             try:
-                hwnd = int(self.winId())
                 HWND_TOPMOST = -1
                 HWND_NOTOPMOST = -2
                 SWP_NOMOVE = 0x0002
                 SWP_NOSIZE = 0x0001
                 SWP_NOACTIVATE = 0x0010
-                ctypes.windll.user32.SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST if enabled else HWND_NOTOPMOST,
-                    0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                )
+                target_z = HWND_TOPMOST if enabled else HWND_NOTOPMOST
+                targets: list[QWidget] = [self]
+                for dock in [*self._docks.values(), self.inspector_dock]:
+                    if dock.isFloating() and dock.isVisible():
+                        targets.append(dock)
+                for w in targets:
+                    ctypes.windll.user32.SetWindowPos(
+                        int(w.winId()),
+                        target_z,
+                        0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    )
             except Exception:
                 self._apply_qt_topmost_fallback(enabled)
         else:
@@ -504,11 +573,100 @@ class MainWindow(QMainWindow):
 
     def _apply_qt_topmost_fallback(self, enabled: bool) -> None:
         was_visible = self.isVisible()
-        geom = self.geometry()
+        was_maximized = self.isMaximized()
+        frame_pos = self.frameGeometry().topLeft()
+        client_size = self.size()
+
+        floating_snapshots: list[tuple[QDockWidget, QPoint, Any]] = []
+        for dock in [*self._docks.values(), self.inspector_dock]:
+            if dock.isFloating() and dock.isVisible():
+                floating_snapshots.append((dock, dock.frameGeometry().topLeft(), dock.size()))
+
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled)
         if was_visible:
-            self.setGeometry(geom)
-            self.show()
+            if was_maximized:
+                self.showMaximized()
+            else:
+                self.resize(client_size)
+                self.move(frame_pos)
+                self.show()
+            for dock, dpos, dsize in floating_snapshots:
+                if dock.isFloating():
+                    dock.resize(dsize)
+                    dock.move(dpos)
+                    dock.show()
+                    dock.raise_()
+            QTimer.singleShot(0, self.ensure_all_windows_on_screen)
+
+    def _window_center_point(self) -> QPoint | None:
+        if self.isVisible():
+            return self.frameGeometry().center()
+        return None
+
+    def _connect_screen_signals(self) -> None:
+        gui_app = QGuiApplication.instance()
+        if gui_app is None:
+            return
+        for scr in gui_app.screens():
+            self._watch_screen(scr)
+        gui_app.screenAdded.connect(self._on_screen_added)
+        gui_app.screenRemoved.connect(self._on_screen_removed)
+        gui_app.primaryScreenChanged.connect(self._on_primary_screen_changed)
+
+    def _watch_screen(self, screen: QScreen | None) -> None:
+        if screen is None:
+            return
+        sid = id(screen)
+        if sid in self._connected_screens:
+            return
+        self._connected_screens.add(sid)
+        screen.availableGeometryChanged.connect(lambda _rect: QTimer.singleShot(0, self.ensure_all_windows_on_screen))
+
+    def _on_screen_added(self, screen: QScreen) -> None:
+        self._watch_screen(screen)
+
+    def _on_screen_removed(self, screen: QScreen) -> None:
+        self._connected_screens.discard(id(screen))
+        QTimer.singleShot(0, self.ensure_all_windows_on_screen)
+
+    def _on_primary_screen_changed(self, screen: QScreen | None) -> None:
+        self._watch_screen(screen)
+        QTimer.singleShot(0, self.ensure_all_windows_on_screen)
+
+    def _on_inspector_top_level_changed(self, floating: bool) -> None:
+        if floating and not self._restoring_layout:
+            QTimer.singleShot(0, self._ensure_inspector_on_screen)
+
+    def _ensure_inspector_on_screen(self) -> None:
+        if not self.inspector_dock.isFloating() or not self.inspector_dock.isVisible():
+            return
+        if self._restoring_layout or is_left_mouse_down() or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        if self.inspector_dock.width() < 240 or self.inspector_dock.height() < 200:
+            self.inspector_dock.resize(max(self.inspector_dock.width(), 320), max(self.inspector_dock.height(), 420))
+        clamp_widget_to_screen(self.inspector_dock, preferred_point=self._window_center_point())
+
+    def ensure_all_windows_on_screen(self) -> None:
+        """Ensure MainWindow, floating Inspector, and all floating telemetry docks stay on-screen."""
+        if self.isVisible():
+            clamp_widget_to_screen(self)
+        pref = self._window_center_point()
+        if self.inspector_dock.isFloating() and self.inspector_dock.isVisible():
+            clamp_widget_to_screen(self.inspector_dock, preferred_point=pref)
+        for dock in self._docks.values():
+            if dock.isFloating() and dock.isVisible():
+                clamp_widget_to_screen(dock, preferred_point=pref)
+
+    def dock_all_floating_panels(self) -> None:
+        """Re-dock all floating telemetry panels and the Inspector back into the main window."""
+        if self.inspector_dock.isFloating():
+            self.inspector_dock.setFloating(False)
+        for dock in self._docks.values():
+            if dock.isFloating():
+                dock.setFloating(False)
+            if dock.isHidden():
+                dock.show()
+        QTimer.singleShot(0, self.ensure_all_windows_on_screen)
 
     def set_opacity(self, opacity: float) -> None:
         clamped = max(0.45, min(1.0, float(opacity)))
@@ -636,11 +794,16 @@ class MainWindow(QMainWindow):
         split_with: str | None = None,
         split_orientation: str = "horizontal",
         tab_with: str | None = None,
+        show_immediately: bool = True,
     ) -> TelemetryDockWidget:
         if not self._docks:
             self.dashboard.set_empty_state(False)
 
-        dock = TelemetryDockWidget(widget, self.dashboard)
+        dock = TelemetryDockWidget(
+            widget,
+            self.dashboard,
+            suppress_bounds_check=lambda: self._restoring_layout,
+        )
         dock.set_compact_header(self._compact_mode)
         dock.configure_requested.connect(self._configure_dock)
         dock.remove_requested.connect(self._remove_dock)
@@ -659,7 +822,10 @@ class MainWindow(QMainWindow):
         else:
             self.dashboard.addDockWidget(dock_area, dock)
 
-        dock.show()
+        if show_immediately:
+            dock.show()
+            if not self._restoring_layout:
+                QTimer.singleShot(0, self.ensure_all_windows_on_screen)
         return dock
 
     def add_new_widget_interactive(self, widget_type: str) -> None:
@@ -674,18 +840,25 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             dock.telemetry_widget.apply_config(dlg.get_updated_config())
 
+    def _dispose_dock(self, dock: TelemetryDockWidget) -> None:
+        """Immediately detach a dock so Qt's restoreState never collides with pending-delete objectNames."""
+        dock.hide()
+        self.dashboard.removeDockWidget(dock)
+        dock.setObjectName("")
+        dock.setParent(None)
+        dock.deleteLater()
+
     def _remove_dock(self, dock: TelemetryDockWidget) -> None:
         wid = dock.telemetry_widget.widget_id
         self._docks.pop(wid, None)
-        self.dashboard.removeDockWidget(dock)
-        dock.deleteLater()
+        self._dispose_dock(dock)
         if not self._docks:
             self.dashboard.set_empty_state(True)
 
     def clear_dashboard(self) -> None:
+        self._pending_layout_restore = None
         for dock in list(self._docks.values()):
-            self.dashboard.removeDockWidget(dock)
-            dock.deleteLater()
+            self._dispose_dock(dock)
         self._docks.clear()
         self.dashboard.set_empty_state(True)
 
@@ -757,18 +930,284 @@ class MainWindow(QMainWindow):
             self.load_preset(name)
 
     def serialize_current_preset(self, name: str) -> dict[str, Any]:
-        widgets_cfg = [dock.telemetry_widget.get_config() for dock in self._docks.values()]
+        widgets_cfg: list[dict[str, Any]] = []
+        for dock in self._docks.values():
+            cfg = dock.telemetry_widget.get_config()
+            area = self.dashboard.dockWidgetArea(dock)
+            cfg["dock_area"] = _area_to_name(area, default="right")
+            is_floating = bool(dock.isFloating())
+            cfg["floating"] = is_floating
+            cfg["visible"] = bool(not dock.isHidden())
+            if is_floating:
+                fg = dock.frameGeometry()
+                pos = fg.topLeft() if fg.isValid() else dock.pos()
+                cfg["floating_geometry"] = [
+                    int(pos.x()),
+                    int(pos.y()),
+                    int(max(1, dock.width())),
+                    int(max(1, dock.height())),
+                ]
+            else:
+                cfg["dock_size"] = [
+                    int(max(1, dock.width())),
+                    int(max(1, dock.height())),
+                ]
+                tab_peers = [
+                    peer.objectName()
+                    for peer in self.dashboard.tabifiedDockWidgets(dock)
+                    if peer is not dock and peer.objectName()
+                ]
+                if tab_peers:
+                    cfg["tab_peers"] = tab_peers
+            widgets_cfg.append(cfg)
+
+        insp_area = _area_to_name(self.dockWidgetArea(self.inspector_dock), default="left")
+        insp_floating = bool(self.inspector_dock.isFloating())
+        inspector_cfg: dict[str, Any] = {
+            "visible": bool(not self.inspector_dock.isHidden()),
+            "area": insp_area,
+            "floating": insp_floating,
+        }
+        if insp_floating:
+            ifg = self.inspector_dock.frameGeometry()
+            ipos = ifg.topLeft() if ifg.isValid() else self.inspector_dock.pos()
+            inspector_cfg["floating_geometry"] = [
+                int(ipos.x()),
+                int(ipos.y()),
+                int(max(1, self.inspector_dock.width())),
+                int(max(1, self.inspector_dock.height())),
+            ]
+        else:
+            inspector_cfg["width"] = int(max(1, self.inspector_dock.width()))
+
         dash_state = base64.b64encode(bytes(self.dashboard.saveState())).decode("ascii")
         win_geom = base64.b64encode(bytes(self.saveGeometry())).decode("ascii")
+        main_state = base64.b64encode(bytes(self.saveState())).decode("ascii")
+
         return {
-            "version": 1,
+            "version": 2,
             "name": name,
-            "always_on_top": self.settings.always_on_top,
-            "opacity": self.settings.opacity,
+            "always_on_top": bool(self.settings.always_on_top),
+            "opacity": float(self.settings.opacity),
+            "compact_mode": bool(self._compact_mode),
+            "window": capture_window_rect(self),
+            "window_geometry": win_geom,
+            "main_window_state": main_state,
+            "inspector": inspector_cfg,
             "widgets": widgets_cfg,
             "dashboard_qt_state": dash_state,
-            "window_geometry": win_geom,
         }
+
+    def _apply_window_and_inspector_state(
+        self,
+        data: dict[str, Any],
+        *,
+        allow_maximize: bool,
+    ) -> None:
+        # 1. Outer MainWindow state (toolbar + Inspector dock) FIRST so hiding Inspector
+        #    cannot block shrinking MainWindow to the preset's saved geometry.
+        main_state_b64 = data.get("main_window_state")
+        if isinstance(main_state_b64, str) and main_state_b64:
+            try:
+                self.restoreState(QByteArray(base64.b64decode(main_state_b64)))
+            except Exception:
+                pass
+
+        insp_cfg = data.get("inspector")
+        if isinstance(insp_cfg, dict):
+            want_floating = bool(insp_cfg.get("floating", False))
+            want_visible = bool(insp_cfg.get("visible", True))
+            area = _AREA_MAP.get(str(insp_cfg.get("area", "left")).lower(), Qt.DockWidgetArea.LeftDockWidgetArea)
+            if want_floating:
+                if not self.inspector_dock.isFloating():
+                    self.inspector_dock.setFloating(True)
+                fgeom = insp_cfg.get("floating_geometry")
+                if isinstance(fgeom, (list, tuple)) and len(fgeom) == 4:
+                    apply_window_rect(
+                        self.inspector_dock,
+                        {
+                            "x": int(fgeom[0]),
+                            "y": int(fgeom[1]),
+                            "width": int(fgeom[2]),
+                            "height": int(fgeom[3]),
+                            "maximized": False,
+                        },
+                        allow_maximize=False,
+                    )
+            else:
+                if self.inspector_dock.isFloating():
+                    self.inspector_dock.setFloating(False)
+                if self.dockWidgetArea(self.inspector_dock) != area:
+                    self.addDockWidget(area, self.inspector_dock)
+                width = insp_cfg.get("width")
+                if isinstance(width, (int, float)) and width >= 180:
+                    self.resizeDocks([self.inspector_dock], [int(width)], Qt.Orientation.Horizontal)
+
+            self.inspector_dock.setVisible(want_visible)
+            self._sync_inspector_btn(want_visible)
+            if want_floating and want_visible:
+                fgeom = insp_cfg.get("floating_geometry")
+                if isinstance(fgeom, (list, tuple)) and len(fgeom) == 4:
+                    apply_window_rect(
+                        self.inspector_dock,
+                        {
+                            "x": int(fgeom[0]),
+                            "y": int(fgeom[1]),
+                            "width": int(fgeom[2]),
+                            "height": int(fgeom[3]),
+                            "maximized": False,
+                        },
+                        allow_maximize=False,
+                    )
+                else:
+                    clamp_widget_to_screen(self.inspector_dock, preferred_point=self._window_center_point())
+        elif self.inspector_dock.isFloating() and self.inspector_dock.isVisible():
+            clamp_widget_to_screen(self.inspector_dock, preferred_point=self._window_center_point())
+
+        if "compact_mode" in data:
+            self.set_compact_mode(bool(data["compact_mode"]))
+
+        if self.layout() is not None:
+            self.layout().activate()
+
+        # 2. MainWindow geometry (prefer explicit portable rect; fallback to Qt saveGeometry)
+        win_rect = data.get("window")
+        restored_win = False
+        if isinstance(win_rect, dict):
+            if not allow_maximize and win_rect.get("maximized"):
+                self._pending_maximize = True
+            else:
+                self._pending_maximize = False
+            restored_win = apply_window_rect(self, win_rect, allow_maximize=allow_maximize)
+        if not restored_win:
+            win_geom_b64 = data.get("window_geometry")
+            if isinstance(win_geom_b64, str) and win_geom_b64:
+                try:
+                    self.restoreGeometry(QByteArray(base64.b64decode(win_geom_b64)))
+                    clamp_widget_to_screen(self)
+                except Exception:
+                    pass
+
+    def _apply_dashboard_layout(
+        self,
+        data: dict[str, Any],
+        dock_entries: list[tuple[dict[str, Any], TelemetryDockWidget]],
+    ) -> None:
+        self.dashboard.setUpdatesEnabled(False)
+        try:
+            restored_qt_state = False
+            dash_state_b64 = data.get("dashboard_qt_state")
+            if isinstance(dash_state_b64, str) and dash_state_b64:
+                try:
+                    restored_qt_state = bool(
+                        self.dashboard.restoreState(QByteArray(base64.b64decode(dash_state_b64)))
+                    )
+                except Exception:
+                    restored_qt_state = False
+
+            # Fallback tabification and sizing when dashboard_qt_state is absent or incompatible
+            if not restored_qt_state:
+                tabified_pairs: set[tuple[str, str]] = set()
+                horiz_docks: list[QDockWidget] = []
+                horiz_sizes: list[int] = []
+                vert_docks: list[QDockWidget] = []
+                vert_sizes: list[int] = []
+
+                for wcfg, dock in dock_entries:
+                    wid = dock.telemetry_widget.widget_id
+                    peers = wcfg.get("tab_peers")
+                    if isinstance(peers, list):
+                        for peer_id in peers:
+                            peer_dock = self._docks.get(str(peer_id))
+                            if peer_dock is not None and peer_dock is not dock:
+                                pair = (min(wid, str(peer_id)), max(wid, str(peer_id)))
+                                if pair not in tabified_pairs:
+                                    tabified_pairs.add(pair)
+                                    self.dashboard.tabifyDockWidget(peer_dock, dock)
+                    dsize = wcfg.get("dock_size")
+                    if isinstance(dsize, (list, tuple)) and len(dsize) == 2 and not wcfg.get("floating", False):
+                        dw, dh = int(dsize[0]), int(dsize[1])
+                        if dw > 0:
+                            horiz_docks.append(dock)
+                            horiz_sizes.append(dw)
+                        if dh > 0:
+                            vert_docks.append(dock)
+                            vert_sizes.append(dh)
+
+                if horiz_docks:
+                    self.dashboard.resizeDocks(horiz_docks, horiz_sizes, Qt.Orientation.Horizontal)
+                if vert_docks:
+                    self.dashboard.resizeDocks(vert_docks, vert_sizes, Qt.Orientation.Vertical)
+
+            # Explicitly enforce floating state, screen-clamped floating geometry, and visibility
+            for wcfg, dock in dock_entries:
+                want_floating = bool(wcfg["floating"]) if "floating" in wcfg else bool(dock.isFloating())
+                want_visible = bool(wcfg.get("visible", True))
+                fgeom = wcfg.get("floating_geometry")
+
+                if want_floating:
+                    if not dock.isFloating():
+                        dock.setFloating(True)
+                    if isinstance(fgeom, (list, tuple)) and len(fgeom) == 4:
+                        apply_window_rect(
+                            dock,
+                            {
+                                "x": int(fgeom[0]),
+                                "y": int(fgeom[1]),
+                                "width": int(fgeom[2]),
+                                "height": int(fgeom[3]),
+                                "maximized": False,
+                            },
+                            allow_maximize=False,
+                        )
+                    else:
+                        dock.ensure_on_screen()
+                else:
+                    if dock.isFloating():
+                        dock.setFloating(False)
+
+                if bool(not dock.isHidden()) != want_visible:
+                    dock.setVisible(want_visible)
+
+                # Re-apply clamped floating geometry after show() so OS window placement cannot drift
+                if want_floating and want_visible:
+                    if isinstance(fgeom, (list, tuple)) and len(fgeom) == 4:
+                        apply_window_rect(
+                            dock,
+                            {
+                                "x": int(fgeom[0]),
+                                "y": int(fgeom[1]),
+                                "width": int(fgeom[2]),
+                                "height": int(fgeom[3]),
+                                "maximized": False,
+                            },
+                            allow_maximize=False,
+                        )
+                    else:
+                        dock.ensure_on_screen()
+        finally:
+            self.dashboard.setUpdatesEnabled(True)
+
+    def _finalize_layout_after_show(
+        self,
+        data: dict[str, Any],
+        entry_specs: list[tuple[dict[str, Any], str]],
+    ) -> None:
+        self._restoring_layout = True
+        try:
+            self._apply_window_and_inspector_state(data, allow_maximize=True)
+            if self.layout() is not None:
+                self.layout().activate()
+            dock_entries = [
+                (wcfg, self._docks[wid])
+                for wcfg, wid in entry_specs
+                if wid in self._docks
+            ]
+            if dock_entries:
+                self._apply_dashboard_layout(data, dock_entries)
+        finally:
+            self._restoring_layout = False
+        self.ensure_all_windows_on_screen()
 
     def load_preset(self, name: str) -> None:
         try:
@@ -777,45 +1216,69 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Load Preset Failed", str(exc))
             return
 
-        self.clear_dashboard()
+        self._restoring_layout = True
+        created_entries: list[tuple[dict[str, Any], TelemetryDockWidget]] = []
+        try:
+            # Clear old docks FIRST so their minimum sizes cannot block restoring MainWindow geometry
+            self.clear_dashboard()
 
-        raw_widgets = data.get("widgets", [])
-        for wcfg in raw_widgets:
-            if not isinstance(wcfg, dict) or "type" not in wcfg:
-                continue
-            try:
-                widget = create_widget(
-                    wcfg["type"],
-                    widget_id=wcfg.get("id"),
-                    title=wcfg.get("title"),
+            if "always_on_top" in data:
+                self.set_always_on_top(bool(data["always_on_top"]), initial=not self.isVisible())
+            if "opacity" in data:
+                self.set_opacity(float(data["opacity"]))
+
+            # Restore outer window & inspector geometry BEFORE building new docks so dashboard has its target size
+            self._apply_window_and_inspector_state(data, allow_maximize=self.isVisible())
+            if self.isVisible() and self.layout() is not None:
+                self.layout().activate()
+
+            raw_widgets = data.get("widgets", [])
+            for wcfg in raw_widgets:
+                if not isinstance(wcfg, dict) or "type" not in wcfg:
+                    continue
+                try:
+                    widget = create_widget(
+                        wcfg["type"],
+                        widget_id=wcfg.get("id"),
+                        title=wcfg.get("title"),
+                    )
+                    widget.apply_config(wcfg)
+                    area = _AREA_MAP.get(
+                        str(wcfg.get("dock_area", "right")).lower(),
+                        Qt.DockWidgetArea.RightDockWidgetArea,
+                    )
+                    dock = self.add_telemetry_widget(
+                        widget,
+                        dock_area=area,
+                        split_with=wcfg.get("split_with"),
+                        split_orientation=str(wcfg.get("split_orientation", "horizontal")),
+                        tab_with=wcfg.get("tab_with"),
+                        show_immediately=False,
+                    )
+                    created_entries.append((wcfg, dock))
+                except Exception:
+                    continue
+
+            if created_entries:
+                self._apply_dashboard_layout(data, created_entries)
+
+            if not self.isVisible():
+                self._pending_layout_restore = (
+                    data,
+                    [(wcfg, dock.telemetry_widget.widget_id) for wcfg, dock in created_entries],
                 )
-                widget.apply_config(wcfg)
-                area = _AREA_MAP.get(str(wcfg.get("dock_area", "right")).lower(), Qt.DockWidgetArea.RightDockWidgetArea)
-                self.add_telemetry_widget(
-                    widget,
-                    dock_area=area,
-                    split_with=wcfg.get("split_with"),
-                    split_orientation=str(wcfg.get("split_orientation", "horizontal")),
-                    tab_with=wcfg.get("tab_with"),
-                )
-            except Exception:
-                continue
-
-        # Restore exact Qt dock layout if saved
-        dash_state_b64 = data.get("dashboard_qt_state")
-        if isinstance(dash_state_b64, str) and dash_state_b64:
-            try:
-                self.dashboard.restoreState(QByteArray(base64.b64decode(dash_state_b64)))
-            except Exception:
-                pass
-
-        if "opacity" in data:
-            self.set_opacity(float(data["opacity"]))
+            else:
+                self._pending_layout_restore = None
+        finally:
+            self._restoring_layout = False
 
         self._current_preset_name = name
         self.settings.last_preset = name
         self._refresh_preset_combo()
         save_settings(self.settings)
+
+        if self.isVisible():
+            QTimer.singleShot(0, self.ensure_all_windows_on_screen)
 
     def save_current_preset(self) -> None:
         name = self._current_preset_name.strip()
@@ -882,9 +1345,22 @@ class MainWindow(QMainWindow):
         else:
             self.sb_mode.setText("")
 
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if self._pending_layout_restore is not None:
+            pending = self._pending_layout_restore
+            self._pending_layout_restore = None
+            QTimer.singleShot(0, lambda p=pending: self._finalize_layout_after_show(p[0], p[1]))
+        elif self._pending_maximize:
+            self._pending_maximize = False
+            QTimer.singleShot(0, self.showMaximized)
+        else:
+            QTimer.singleShot(0, self.ensure_all_windows_on_screen)
+
     def closeEvent(self, event: QCloseEvent) -> None:
         self._widget_timer.stop()
         self._inspector_timer.stop()
         self.disconnect_all()
+        self.settings.window_rect = capture_window_rect(self)
         save_settings(self.settings)
         super().closeEvent(event)

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -64,10 +65,10 @@ class StatusLogWidget(BaseTelemetryWidget):
         banner.addWidget(self.armed_badge)
 
         self.sys_lbl = QLabel("Sys: ---")
+        self.sys_lbl.setMinimumWidth(0)
+        self.sys_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.sys_lbl.setStyleSheet("color: #94A3B8; font-size: 8.5pt;")
-        banner.addWidget(self.sys_lbl)
-
-        banner.addStretch(1)
+        banner.addWidget(self.sys_lbl, 1)
 
         self.clear_btn = QToolButton()
         self.clear_btn.setText("Clear")

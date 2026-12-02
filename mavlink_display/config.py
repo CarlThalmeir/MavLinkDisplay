@@ -61,6 +61,7 @@ class AppSettings:
     ui_refresh_hz: int = 25
     inspector_refresh_hz: int = 8
     max_history_points: int = 12000
+    window_rect: dict[str, Any] | None = None
     connection: ConnectionConfig = field(default_factory=ConnectionConfig)
 
     def to_dict(self) -> dict[str, Any]:

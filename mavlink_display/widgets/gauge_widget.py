@@ -7,7 +7,7 @@ from typing import Any
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from mavlink_display.mavlink.store import ChannelSpec, TelemetryStore
 from mavlink_display.widgets.base import BaseTelemetryWidget, decode_field_mime
@@ -104,6 +104,8 @@ class LinearGaugeWidget(BaseTelemetryWidget):
 
         top = QHBoxLayout()
         self.field_lbl = QLabel("Drop a MAVLink field or click ⚙")
+        self.field_lbl.setMinimumWidth(0)
+        self.field_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.field_lbl.setStyleSheet("color: #94A3B8; font-size: 8.5pt;")
         top.addWidget(self.field_lbl, 1)
 

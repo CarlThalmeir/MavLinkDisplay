@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -133,6 +134,8 @@ class MavlinkInspectorWidget(QWidget):
 
         # Quick-add footer bar
         hint = QLabel("Drag any field onto a plot/workspace or select & click:")
+        hint.setMinimumWidth(0)
+        hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hint.setStyleSheet("color: #64748B; font-size: 8pt;")
         layout.addWidget(hint)
 
